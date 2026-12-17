@@ -10,6 +10,7 @@
   <img src="https://img.shields.io/badge/Coverage-2000--2050-27AE60?style=flat-square" alt="2000-2050" />
   <img src="https://img.shields.io/badge/Standard-RFC%205545%20%2F%207986-8E44AD?style=flat-square" alt="RFC 5545" />
   <img src="https://img.shields.io/badge/Node.js-Zero%20Dependencies-F2994A?style=flat-square" alt="Zero Dependencies" />
+  <a href="https://github.com/uclort/calendar/actions/workflows/auto-update.yml"><img src="https://img.shields.io/github/actions/workflow/status/uclort/calendar/auto-update.yml?label=Auto%20Sync&style=flat-square" alt="Auto Sync" /></a>
 </p>
 
 <p>
@@ -17,7 +18,7 @@
   <a href="#-订阅与提醒指南">📱 订阅指南</a> ·
   <a href="#-本地生成与自定义">🛠️ 生成脚本</a> ·
   <a href="#-模块调用">📦 模块调用</a> ·
-  <a href="#-更新数据源">🔄 更新源库</a>
+  <a href="#-自动更新与数据源同步">🔄 自动更新</a>
 </p>
 
 </div>
@@ -158,8 +159,8 @@ node generateLunar.js --list
 
 | 参数 | 简写 | 默认值 | 作用范围 | 一句话说明 |
 | :--- | :---: | :---: | :--- | :--- |
-| `--start <year>` | `-s` | `2000` | 全部生成日历 | 起始年份（支持 `1900`–`2100`） |
-| `--end <year>` | `-e` | `2050` | 全部生成日历 | 结束年份（支持 `1900`–`2100`） |
+| `--start <year>` | `-s` | `2000` | 全部生成日历 | 起始年份（支持 `1900`–`2200`） |
+| `--end <year>` | `-e` | 动态 (`2050` 起) | 全部生成日历 | 结束年份（以 `2050` 为起点，距今 `≤ 10` 年时自动 `+10`） |
 | `--types <list>` | `-t` | `all` | 输出文件集合 | 指定只生成哪些 `.ics` 文件，逗号分隔 |
 | `--out <dir>` | `-o` | `.` | 全部生成文件 | 输出目录路径（不存在时自动创建） |
 | `--ttl <duration>` | — | `P1W` | 全部日历文件头 | 客户端订阅建议刷新周期（ISO 8601） |
@@ -177,9 +178,12 @@ node generateLunar.js --list
 ### 参数详解（作用范围与加/不加的区别）
 
 #### 1. `-s, --start <year>` / `-e, --end <year>`（年份区间）
-- **作用范围**：本次生成的全部日历文件（注：`holidays.ics` 受限于国务院实际已公布数据，即使区间设到 2050 年，也只输出 `lunar.js` 内置已公布的 2001–2027 年）。
-- **不加（默认）**：生成 **2000–2050 年**（51 年），覆盖面广，但部分日历体积较大（如 `calendar.ics` 约 5.67 MB、`huangLi.ics` 约 10.50 MB）。
-- **加上后**：仅生成指定区间（要求 `1900 <= start <= end <= 2100`）。例如 `-s 2025 -e 2030` 可将文件体积缩小约 **85%**，显著提升 Google Calendar / 老旧设备的订阅同步速度。
+- **作用范围**：本次生成的全部日历文件（注：`holidays.ics` 受限于国务院实际已公布数据，默认输出 `lunar.js` 内置及次年过渡补丁已涵盖的年份）。
+- **不加（默认）**：起始年份为 **`2000`**，最远年份采用**滚动递增规则**——以 **`2050` 为起点**，当 `最远年份 - 当前年份 <= 10` 时自动自增 `10` 年：
+  - `2026–2039` 年 → 生成至 **`2050`**
+  - `2040–2049` 年（例如 2045 年）→ 自动生成至 **`2060`**
+  - `2050–2059` 年（例如 2055 年）→ 自动生成至 **`2070`**
+- **加上后**：覆盖默认滚动逻辑，仅生成指定区间（要求 `1900 <= start <= end <= 2200`）。例如 `-s 2025 -e 2030` 可将文件体积缩小约 **85%**，显著提升 Google Calendar / 老旧设备的订阅同步速度。
 
 #### 2. `-t, --types <list>`（指定日历类型）
 - **作用范围**：决定本次写入磁盘的 `.ics` 文件集合，同时脚本会按需跳过未选日历的计算以加快速度。
@@ -312,19 +316,26 @@ console.log(report)
 
 ---
 
-## 🔄 更新数据源
+## 🔄 自动更新与数据源同步
 
-每年国务院公布下一年法定节假日安排后，可按以下 3 步同步最新 [lunar-javascript](https://github.com/6tail/lunar-javascript/releases)：
+本仓库已配置 GitHub Actions 工作流 [.github/workflows/auto-update.yml](./.github/workflows/auto-update.yml) 与同步脚本 [scripts/sync.js](./scripts/sync.js)，**每天北京时间 08:30 自动巡检**，同时支持在 Actions 页面点击 **Run workflow** 手动触发：
+
+1. **监听 Lunar 上游发版**：检查 [6tail/lunar-javascript](https://github.com/6tail/lunar-javascript/releases) 最新 Release；若有新版，自动下载并校验 `lunar.js`、更新 `LUNAR_VERSION` 并清理旧版本目录。
+2. **抢跑同步次年法定节假日**：同时检查当前年与次年的国务院放假安排——若 `lunar.js` 尚未发版收录，会自动从 [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn) 拉取 `<year>.json` 作为过渡补丁合入 `holidays.ics` 与 `calendar.ics`；待 `lunar-javascript` 正式收录后自动清理过渡补丁、回归单一上游源。
+3. **最远年份自动滚动递增**：以 `2050` 为起点，当 `最远年份 - 当前年份 <= 10` 时自动自增 `10` 年（如 2040–2049 年自动扩展至 `2060`，2050–2059 年扩展至 `2070`）。
+4. **自动校验与提交**：仅当上述任一项发生实际变化时，才重新生成全部 16 套 `.ics`、执行 RFC 5545 完整性校验、同步更新本 README 中的徽章与统计数字，并自动提交推送到 `main`。
+
+本地也可直接手动执行同步检查：
 
 ```bash
-# 1. 拉取最新版本 lunar.js（将版本号替换为最新 Release）
-mkdir -p 1.8.0
-curl -fsSL https://raw.githubusercontent.com/6tail/lunar-javascript/v1.8.0/lunar.js -o 1.8.0/lunar.js
+# 仅预检上游是否有更新或年份需要递增（不修改任何文件）
+node scripts/sync.js --dry-run
 
-# 2. 修改 generateLunar.js 顶部的 LUNAR_VERSION = '1.8.0'
+# 执行完整同步检查并在有更新时自动重新生成
+node scripts/sync.js
 
-# 3. 重新生成（因 UID 确定性稳定，仅新增/修正的日期会产生 diff）
-node generateLunar.js
+# 强制重新生成并刷新 README 统计
+node scripts/sync.js --force
 ```
 
 ---

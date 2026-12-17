@@ -8,9 +8,36 @@ const path = require('path')
 const LUNAR_VERSION = '1.7.9'
 const { SolarMonth, HolidayUtil, Foto, Tao } = require(`./${LUNAR_VERSION}/lunar.js`)
 
+const BASE_END_YEAR = 2050
+const END_YEAR_THRESHOLD = 10
+const END_YEAR_STEP = 10
+const MIN_YEAR = 1900
+const MAX_YEAR = 2200
+
+/**
+ * 获取当前北京时间（UTC+8）年份，避免 CI 服务器 UTC 时区在跨年临界点差一天
+ */
+function getBeijingYear(now = new Date()) {
+  const bjTime = new Date(now.getTime() + 8 * 60 * 60 * 1000)
+  return bjTime.getUTCFullYear()
+}
+
+/**
+ * 滚动计算默认最远年份：
+ * 以 2050 为起点，当 (endYear - currentYear) <= 10 时每次递增 10 年
+ * 示例：2026 -> 2050，2040/2045 -> 2060，2050/2055 -> 2070
+ */
+function resolveDefaultEndYear(currentYear = getBeijingYear()) {
+  let endYear = BASE_END_YEAR
+  while (endYear - currentYear <= END_YEAR_THRESHOLD) {
+    endYear += END_YEAR_STEP
+  }
+  return endYear
+}
+
 const DEFAULT_OPTIONS = {
   startYear: 2000,
-  endYear: 2050,
+  endYear: resolveDefaultEndYear(),
   types: null, // null 表示全部生成
   outDir: '.',
   ttl: 'P1W',
@@ -329,12 +356,46 @@ function collectNeededFlags(targetConfigs) {
   return needed
 }
 
+const HOLIDAY_NAME_NORMALIZE = {
+  元旦: '元旦节',
+  清明: '清明节',
+  端午: '端午节',
+  中秋: '中秋节',
+  国庆: '国庆节',
+}
+
+/**
+ * 加载 holidays/*.json 补充法定节假日（用于 lunar.js 尚未发版收录次年国务院放假安排时的过渡补丁）
+ */
+function loadExtraHolidays(holidaysDir = path.join(__dirname, 'holidays')) {
+  const map = new Map()
+  if (!fs.existsSync(holidaysDir)) {
+    return map
+  }
+  const files = fs.readdirSync(holidaysDir).filter((f) => /^\d{4}\.json$/.test(f))
+  for (const file of files) {
+    const raw = JSON.parse(fs.readFileSync(path.join(holidaysDir, file), 'utf8'))
+    if (!raw || !Array.isArray(raw.days)) continue
+    for (const item of raw.days) {
+      if (!item || !item.date || !item.name) continue
+      const normalizedName = HOLIDAY_NAME_NORMALIZE[item.name] || item.name
+      map.set(item.date, {
+        name: normalizedName,
+        isWork: !item.isOffDay,
+        target: '',
+      })
+    }
+  }
+  return map
+}
+
 /**
  * 预计算指定年份区间内的每日数据，避免多个日历重复遍历和计算
  */
 function buildDayCache(startYear, endYear, needed) {
   const dayCache = []
   const needPrevDay = Boolean(needed.wuHou || needed.yueXiang || needed.xingZuo)
+  const extraHolidays = needed.holidays ? loadExtraHolidays() : new Map()
 
   let prevWuHou = null
   let prevYueXiang = null
@@ -396,13 +457,16 @@ function buildDayCache(startYear, endYear, needed) {
 
         if (needed.holidays) {
           const holiday = HolidayUtil.getHoliday(day.getYear(), day.getMonth(), day.getDay())
-          entry.holiday = holiday
-            ? {
-                name: holiday.getName(),
-                isWork: holiday.isWork(),
-                target: holiday.getTarget(),
-              }
-            : null
+          if (holiday) {
+            entry.holiday = {
+              name: holiday.getName(),
+              isWork: holiday.isWork(),
+              target: holiday.getTarget(),
+            }
+          } else {
+            const extra = extraHolidays.get(day.toYmd())
+            entry.holiday = extra || null
+          }
         }
 
         if (needed.fuAndShuJiu) {
@@ -571,9 +635,10 @@ function buildICSContent(config, dayCache, options) {
     if (config.type.holidays && d.holiday) {
       const tag = d.holiday.isWork ? '班' : '休'
       const title = `${d.holiday.name} (${tag})`
+      const targetSuffix = d.holiday.target ? `（${d.holiday.target}）` : ''
       const desc = d.holiday.isWork
-        ? `法定调休上班：${d.holiday.name}（${d.holiday.target}）`
-        : `法定放假：${d.holiday.name}（${d.holiday.target}）`
+        ? `法定调休上班：${d.holiday.name}${targetSuffix}`
+        : `法定放假：${d.holiday.name}${targetSuffix}`
       pushEvent('holiday', title, desc)
     }
 
@@ -645,11 +710,11 @@ function formatBytes(bytes) {
 
 function validateOptions(options) {
   const { startYear, endYear, types, ttl } = options
-  if (!Number.isInteger(startYear) || startYear < 1900 || startYear > 2100) {
-    throw new Error(`无效的起始年份 --start: ${startYear}（支持范围 1900-2100）`)
+  if (!Number.isInteger(startYear) || startYear < MIN_YEAR || startYear > MAX_YEAR) {
+    throw new Error(`无效的起始年份 --start: ${startYear}（支持范围 ${MIN_YEAR}-${MAX_YEAR}）`)
   }
-  if (!Number.isInteger(endYear) || endYear < 1900 || endYear > 2100) {
-    throw new Error(`无效的结束年份 --end: ${endYear}（支持范围 1900-2100）`)
+  if (!Number.isInteger(endYear) || endYear < MIN_YEAR || endYear > MAX_YEAR) {
+    throw new Error(`无效的结束年份 --end: ${endYear}（支持范围 ${MIN_YEAR}-${MAX_YEAR}）`)
   }
   if (startYear > endYear) {
     throw new Error(`起始年份 (${startYear}) 不能大于结束年份 (${endYear})`)
@@ -683,6 +748,19 @@ function generateAll(userOptions = {}) {
   const t0 = Date.now()
   const needed = collectNeededFlags(targetConfigs)
   const dayCache = buildDayCache(options.startYear, options.endYear, needed)
+
+  let holidayMinYear = Infinity
+  let holidayMaxYear = -Infinity
+  if (needed.holidays) {
+    for (const d of dayCache) {
+      if (d.holiday) {
+        const y = Number(d.startDate.slice(0, 4))
+        if (y < holidayMinYear) holidayMinYear = y
+        if (y > holidayMaxYear) holidayMaxYear = y
+      }
+    }
+  }
+
   const results = []
 
   for (const config of targetConfigs) {
@@ -704,6 +782,10 @@ function generateAll(userOptions = {}) {
     lunarVersion: LUNAR_VERSION,
     startYear: options.startYear,
     endYear: options.endYear,
+    holidayYearRange:
+      holidayMinYear <= holidayMaxYear
+        ? { min: holidayMinYear, max: holidayMaxYear }
+        : null,
     elapsedMs: Date.now() - t0,
     results,
   }
@@ -717,8 +799,8 @@ function printHelp() {
   node generateLunar.js [选项]
 
 选项:
-  -s, --start <year>      起始年份 (默认: ${DEFAULT_OPTIONS.startYear}，范围 1900-2100)
-  -e, --end <year>        结束年份 (默认: ${DEFAULT_OPTIONS.endYear}，范围 1900-2100)
+  -s, --start <year>      起始年份 (默认: ${DEFAULT_OPTIONS.startYear}，范围 ${MIN_YEAR}-${MAX_YEAR})
+  -e, --end <year>        结束年份 (默认动态递增: 当前 ${DEFAULT_OPTIONS.endYear}，以 2050 为起点，距今 ≤ 10 年时 +10)
   -t, --types <list>      只生成指定日历，逗号分隔，默认全部生成 (共 ${CALENDAR_CONFIGS.length} 个)
                           可选: ${CALENDAR_CONFIGS.map((c) => c.icsFileName).join(', ')}
   -o, --out <dir>         输出目录 (默认: 当前目录 ".")
@@ -850,8 +932,15 @@ if (require.main === module) {
 
 module.exports = {
   LUNAR_VERSION,
+  BASE_END_YEAR,
+  END_YEAR_THRESHOLD,
+  END_YEAR_STEP,
   DEFAULT_OPTIONS,
   CALENDAR_CONFIGS,
+  getBeijingYear,
+  resolveDefaultEndYear,
+  formatBytes,
+  loadExtraHolidays,
   generateAll,
   buildDayCache,
   buildICSContent,

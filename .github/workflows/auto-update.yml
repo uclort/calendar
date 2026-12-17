@@ -1,0 +1,62 @@
+name: Auto Update Calendars
+
+on:
+  schedule:
+    # 每天北京时间 08:30（UTC 00:30）自动检查上游数据源与覆盖年份
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '强制重新生成全部日历（即使上游无更新）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-update-calendars
+  cancel-in-progress: false
+
+jobs:
+  sync-and-generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Sync upstream data & regenerate calendars
+        id: sync
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            node scripts/sync.js --force
+          else
+            node scripts/sync.js
+          fi
+
+      - name: Commit and push if changed
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "工作区无文件变更，跳过提交。"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          COMMIT_MSG="${{ steps.sync.outputs.commit_message }}"
+          if [ -z "$COMMIT_MSG" ]; then
+            COMMIT_MSG="chore(auto): 自动更新日历数据"
+          fi
+
+          git commit -m "$COMMIT_MSG"
+          git push origin HEAD:main
